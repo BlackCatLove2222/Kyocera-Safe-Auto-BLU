@@ -1,0 +1,73 @@
+## トラブルシューティング (Troubleshooting)
+
+### 1. Fastboot 移行時に `Device in error state` が出てアタッチできない
+```text
+WSL usbip: error: Attach Request for X-X failed - Device in error state
+usbipd: error: Failed to attach device with busid 'X-X'.
+```
+* **原因:** 端末が ADB/DIAG モードから Fastboot モードへ切り替わった際、同じ USB ポート上でデバイス構成が急変し、Windows 側の `usbipd` ドライバの解放・再認識が競合しています（スクリプトの不具合ではありません）。
+* **対処法 A（USB ケーブル挿し直し・共有リセット）:**
+  1. スマホの画面は **Fastboot モードのまま**、USB ケーブルを一度抜いて挿し直します。
+  2. 管理者 PowerShell で以下を実行して共有状態をリセットし、再アタッチします（`<BUSID>` は `usbipd list` で表示される `4-4` などの値）。
+     ```powershell
+     usbipd unbind --busid <BUSID>
+     usbipd bind --force --busid <BUSID>
+     usbipd attach --wsl --busid <BUSID>
+     ```
+* **対処法 B（Windows 側の `fastboot.exe` で直接書き戻す）:**
+  `usbipd` 経由でどうしても Fastboot だけエラーになる場合は、WSL2 内のバックアップを Windows 側へコピーし、Windows 版 Android Platform-Tools の `fastboot` から直接実行してください。
+  ```powershell
+  wsl -u root cp /root/chkcode_latest.bin C:\chkcode_latest.bin
+  fastboot flash chkcode C:\chkcode_latest.bin
+  fastboot reboot
+  ```
+
+---
+
+### 2. アンロック確定後、自動で通常起動（OS 側）してしまい `chkcode` の復元が失敗する
+```text
+[GUARD-WARN] Auto-restore failed (device may have rebooted into OS).
+```
+* **原因:** 機種やファームウェアの仕様により、端末画面で音量上ボタンを押してアンロックを確定した直後、Fastboot 画面に留まらず自動で Android OS の初期設定画面へ再起動する場合があります。
+* **対処法:**
+  1. 端末の電源を切る（または初期設定をスキップして USB デバッグを有効化する）か、**電源オフ状態から「音量下ボタン ＋ 電源ボタン」長押し**で再度 Fastboot 画面に入ります。
+  2. 管理者 PowerShell で Fastboot デバイスを WSL2 にアタッチし、元の `chkcode` を書き戻して再起動します。
+     ```powershell
+     $b = ((usbipd list | Select-String '0482:|18d1:' | Select-Object -First 1) -split '\s+')[0]
+     usbipd bind --force --busid $b
+     usbipd attach --wsl --busid $b
+     wsl -u root bash -c "chmod -R 666 /dev/bus/usb/ 2>/dev/null; fastboot flash chkcode /root/chkcode_latest.bin && fastboot reboot"
+     ```
+
+---
+
+### 3. `[2/8]` で DIAG モード（`diag,modem,adb`）に切り替わらない
+```text
+[GUARD-STOP] Failed to switch to DIAG mode [mtp,adb]. Reboot phone and retry.
+```
+* **原因:** CVE-2024-31317 によるプロパティ書き換え後、開発者向けオプション画面の自動起動や USB 再列挙のタイミングがズレて反映が間に合っていません。
+* **対処法:**
+  1. 端末の画面がスリープしていないか（ロック解除済みか）確認します。
+  2. 端末を再起動するか、USB ケーブルを挿し直してからバッチファイルを再実行してください。
+
+---
+
+### 4. `[3/8]` で `DIAG PING failed` または `fs_sys_call_diag` 起動失敗で停止する
+```text
+[GUARD-STOP] DIAG PING failed. Check USB cable or reboot phone.
+```
+* **原因:** DIAG モードへの切り替え直後に WSL2 側でシリアルポート（`/dev/ttyUSB*`）のドライバ割り当てが完了していないか、USB 通信が一時的に不安定になっています。
+* **対処法:**
+  1. 管理者 PowerShell で `usbipd list` を実行し、VID `0482` のデバイスが `Attached` になっているか確認します。
+  2. そのままバッチファイルを再実行してください（すでに DIAG モードや `fs_sys_call_diag` が有効な場合は、該当ステップを自動スキップして続行します）。
+
+---
+
+### 5. バックアップファイルの保存場所と手動復旧コマンド
+万が一途中で中断した場合でも、書き換え前の元の `chkcode`（524,288 bytes）は以下のパスに自動保存されています。
+* **WSL2 内:** `/root/chkcode_latest.bin`（およびタイムスタンプ付きの `/root/chkcode_backup_YYYYMMDD_HHMMSS.bin`）
+
+Fastboot モードの状態で以下のコマンドを実行すれば、いつでも元の `chkcode` パーティションへ復元できます。
+```bash
+fastboot flash chkcode /root/chkcode_latest.bin
+```
