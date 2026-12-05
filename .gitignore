@@ -1,0 +1,9 @@
+# Partition dump / backup binaries
+*.bin
+*.img
+chkcode_backup_*
+chkcode_latest*
+
+# Temporary / log files
+*.log
+*.tmp
