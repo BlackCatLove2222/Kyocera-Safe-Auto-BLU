@@ -10,7 +10,19 @@ if [ "$EUID" -ne 0 ]; then
     exit 1
 fi
 
-trap 'echo ""; echo "[GUARD-STOP] Aborted or error occurred on line $LINENO. Original chkcode (if backed up): /root/chkcode_latest.bin"' ERR
+MM_WAS_ACTIVE=0
+cleanup() {
+    if [ "$MM_WAS_ACTIVE" -eq 1 ]; then
+        systemctl start ModemManager 2>/dev/null || true
+    fi
+}
+on_error() {
+    local line=$1
+    echo ""
+    echo "[GUARD-STOP] Aborted or error occurred on line $line. Original chkcode (if backed up): /root/chkcode_latest.bin"
+}
+trap 'on_error $LINENO' ERR
+trap cleanup EXIT
 
 echo "============================================================"
 echo "Kyocera Bootloader Unlock Auto Tool [Linux Native + Safe-Guard]"
@@ -72,6 +84,12 @@ SITE_PKGS=$(find /home /root /usr -maxdepth 6 -name 'site-packages' 2>/dev/null 
 [ -n "$SITE_PKGS" ] && export PYTHONPATH="$SITE_PKGS:${PYTHONPATH:-}"
 echo "[OK] Tools directory: $TOOLS_DIR"
 
+if systemctl is-active --quiet ModemManager 2>/dev/null; then
+    echo "[INFO] Temporarily stopping ModemManager to prevent DIAG port conflict..."
+    systemctl stop ModemManager 2>/dev/null || true
+    MM_WAS_ACTIVE=1
+fi
+
 echo ""
 echo "[1/8] Waiting for Kyocera device [VID: 0482]..."
 FOUND_USB=""
@@ -93,7 +111,7 @@ echo ""
 echo "[2/8] Checking USB config and enabling DIAG mode [CVE-2024-31317]..."
 adb start-server >/dev/null 2>&1
 adb wait-for-device
-USB_CFG=$(adb shell getprop sys.usb.config 2>/dev/null | tr -d '\r\n ')
+USB_CFG=$(adb shell getprop sys.usb.config 2>/dev/null | tr -d '\r\n ' || true)
 echo "[INFO] Current USB config: $USB_CFG"
 
 if [[ "$USB_CFG" != *"diag"* ]]; then
@@ -104,7 +122,7 @@ if [[ "$USB_CFG" != *"diag"* ]]; then
     adb shell am start -n com.android.settings/.Settings\$DevelopmentSettingsDashboardActivity >/dev/null 2>&1 || true
     sleep 4
     adb wait-for-device
-    NEW_USB_CFG=$(adb shell getprop sys.usb.config 2>/dev/null | tr -d '\r\n ')
+    NEW_USB_CFG=$(adb shell getprop sys.usb.config 2>/dev/null | tr -d '\r\n ' || true)
     if [[ "$NEW_USB_CFG" != *"diag"* ]]; then
         echo "[GUARD-STOP] Failed to switch to DIAG mode [$NEW_USB_CFG]. Reboot phone and retry."
         exit 1
@@ -118,11 +136,12 @@ modprobe option 2>/dev/null || true
 DIAG_PID=$(lsusb -d 0482: 2>/dev/null | head -n 1 | awk '{print $6}' | cut -d: -f2 || true)
 if [ -n "$DIAG_PID" ]; then
     echo "0482 $DIAG_PID" > /sys/bus/usb-serial/drivers/option1/new_id 2>/dev/null || true
-    sleep 1
+    sleep 2
 fi
 chmod 666 /dev/ttyUSB* 2>/dev/null || true
 
-SVC_STAT=$(adb shell getprop init.svc.fs_sys_call_diag 2>/dev/null | tr -d '\r\n ')
+adb wait-for-device
+SVC_STAT=$(adb shell getprop init.svc.fs_sys_call_diag 2>/dev/null | tr -d '\r\n ' || true)
 if [ "$SVC_STAT" != "running" ]; then
     cd "$TOOLS_DIR"
     python3 cve31317.py --adb "$(command -v adb)" --cmd 'setprop ctl.start fs_sys_call_diag ;' --check-prop init.svc.fs_sys_call_diag=running
