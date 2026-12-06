@@ -41,28 +41,11 @@ DRY_RUN=0
 STRICT_SIZE=1
 
 case "$DEV_CHOICE" in
-    1)
-        echo "[PROFILE] Verified mode selected."
-        ;;
-    2)
-        echo "[PROFILE] Experimental mode selected [Manual Fastboot prompt enabled]."
-        FB_METHOD="MANUAL"
-        STRICT_SIZE=0
-        ;;
-    3)
-        echo "[PROFILE] Generic mode selected. Use at your own risk."
-        FB_METHOD="MANUAL"
-        STRICT_SIZE=0
-        ;;
-    4)
-        echo "[PROFILE] Safe Check Only mode selected. No partition will be modified."
-        DRY_RUN=1
-        STRICT_SIZE=0
-        ;;
-    *)
-        echo "[ERR] Invalid selection."
-        exit 1
-        ;;
+    1) echo "[PROFILE] Verified mode selected." ;;
+    2) echo "[PROFILE] Experimental mode selected [Manual Fastboot prompt enabled]."; FB_METHOD="MANUAL"; STRICT_SIZE=0 ;;
+    3) echo "[PROFILE] Generic mode selected. Use at your own risk."; FB_METHOD="MANUAL"; STRICT_SIZE=0 ;;
+    4) echo "[PROFILE] Safe Check Only mode selected. No partition will be modified."; DRY_RUN=1; STRICT_SIZE=0 ;;
+    *) echo "[ERR] Invalid selection."; exit 1 ;;
 esac
 
 echo ""
@@ -95,9 +78,7 @@ echo "[1/8] Waiting for Kyocera device [VID: 0482]..."
 FOUND_USB=""
 for _ in $(seq 1 15); do
     FOUND_USB=$(lsusb -d 0482: 2>/dev/null | head -n 1 || true)
-    if [ -n "$FOUND_USB" ]; then
-        break
-    fi
+    [ -n "$FOUND_USB" ] && break
     sleep 2
 done
 
@@ -110,20 +91,36 @@ echo "[USB] Found: $FOUND_USB"
 echo ""
 echo "[2/8] Checking USB config and enabling DIAG mode [CVE-2024-31317]..."
 adb start-server >/dev/null 2>&1
-adb wait-for-device
+timeout 30 adb wait-for-device || { echo "[GUARD-ERR] adb device not ready (authorize USB debugging on the phone)."; exit 1; }
 USB_CFG=$(adb shell getprop sys.usb.config 2>/dev/null | tr -d '\r\n ' || true)
 echo "[INFO] Current USB config: $USB_CFG"
 
 if [[ "$USB_CFG" != *"diag"* ]]; then
     echo "[INFO] Switching to DIAG mode..."
     cd "$TOOLS_DIR"
-    (python3 cve31317.py --adb "$(command -v adb)" --cmd 'echo c2V0cHJvcCBzeXMudXNiLmNvbmZpZyBkaWFnLG1vZGVtLGFkYg== | base64 -d | sh ;' >/dev/null 2>&1 &)
-    sleep 2
-    adb shell am start -n com.android.settings/.Settings\$DevelopmentSettingsDashboardActivity >/dev/null 2>&1 || true
-    sleep 4
-    adb wait-for-device
+    if ! python3 cve31317.py --adb "$(command -v adb)"; then
+        echo "[GUARD-STOP] CVE-2024-31317 injection failed. Reboot phone and retry."
+        exit 1
+    fi
+
+    # Release ADB interface (class ff / subclass 66 / protocol 1) if previously claimed by option driver
+    for _dev in /sys/bus/usb/devices/*; do
+        [ -r "$_dev/idVendor" ] || continue
+        [ "$(cat "$_dev/idVendor")" = "0482" ] || continue
+        for _ifc in "$_dev":1.*; do
+            [ -r "$_ifc/bInterfaceSubClass" ] || continue
+            if [ "$(cat "$_ifc/bInterfaceSubClass")" = "66" ] && \
+               [ "$(cat "$_ifc/bInterfaceProtocol" 2>/dev/null)" = "1" ]; then
+                echo "[INFO] Releasing ADB interface $(basename "$_ifc") from option driver."
+                echo -n "$(basename "$_ifc")" > /sys/bus/usb/drivers/option/unbind 2>/dev/null || true
+                adb kill-server >/dev/null 2>&1 || true
+            fi
+        done
+    done
+
+    timeout 30 adb wait-for-device || true
     NEW_USB_CFG=$(adb shell getprop sys.usb.config 2>/dev/null | tr -d '\r\n ' || true)
-    if [[ "$NEW_USB_CFG" != *"diag"* ]]; then
+    if [[ "$NEW_USB_CFG" != *"diag"* ]] && ! lsusb -d 0482:0a9d >/dev/null 2>&1; then
         echo "[GUARD-STOP] Failed to switch to DIAG mode [$NEW_USB_CFG]. Reboot phone and retry."
         exit 1
     fi
@@ -132,15 +129,8 @@ echo "[OK] DIAG mode active."
 
 echo ""
 echo "[3/8] Starting DIAG service [fs_sys_call_diag] and verifying PING..."
-modprobe option 2>/dev/null || true
-DIAG_PID=$(lsusb -d 0482: 2>/dev/null | head -n 1 | awk '{print $6}' | cut -d: -f2 || true)
-if [ -n "$DIAG_PID" ]; then
-    echo "0482 $DIAG_PID" > /sys/bus/usb-serial/drivers/option1/new_id 2>/dev/null || true
-    sleep 2
-fi
 chmod 666 /dev/ttyUSB* 2>/dev/null || true
 
-adb wait-for-device
 SVC_STAT=$(adb shell getprop init.svc.fs_sys_call_diag 2>/dev/null | tr -d '\r\n ' || true)
 if [ "$SVC_STAT" != "running" ]; then
     cd "$TOOLS_DIR"
@@ -201,9 +191,7 @@ echo "[WAIT] Waiting for Fastboot device..."
 FB_FOUND=""
 for _ in $(seq 1 20); do
     FB_FOUND=$(fastboot devices 2>/dev/null | head -n 1 || true)
-    if [ -n "$FB_FOUND" ]; then
-        break
-    fi
+    [ -n "$FB_FOUND" ] && break
     sleep 2
 done
 
@@ -217,10 +205,12 @@ echo ""
 echo "[7/8] Sending 'fastboot flashing unlock'..."
 echo "============================================================"
 echo "[ACTION REQUIRED] Look at your phone screen now!"
-echo "Press VOLUME UP on your phone to confirm Bootloader Unlock."
-read -rp "After confirming on the phone, press Enter here to restore chkcode..."
+echo "The phone will show the unlock confirmation."
+echo "Press VOLUME UP on the phone to accept it."
+echo "(this command blocks until you answer on the device)"
 echo "============================================================"
 fastboot flashing unlock || true
+echo "[INFO] 'fastboot flashing unlock' returned."
 
 echo ""
 echo "[8/8] Restoring original chkcode partition and rebooting..."
