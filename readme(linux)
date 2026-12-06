@@ -1,0 +1,53 @@
+## Linux 環境での使い方 (Linux Native Edition)
+
+Ubuntu / Debian などのネイティブ Linux 環境では、`usbipd` を介さずに `kyocera_safe_auto_blu.sh` を直接実行できます。必要なパッケージ（`adb` / `fastboot` / Python ライブラリ）や `unmuda` が未導入の場合は初回実行時に自動でセットアップされます。
+
+### 事前準備
+1. 端末の **開発者向けオプション** から **USB デバッグ** を有効にします。
+2. Linux マシンと端末を USB ケーブルで接続し、端末画面に「USB デバッグを許可しますか？」と表示されたら **許可** をタップします。
+
+### 実行手順
+リポジトリをクローン（または `kyocera_safe_auto_blu.sh` をダウンロード）し、`sudo` 付きで実行します。
+
+```bash
+git clone [https://github.com/BlackCatLove2222/Kyocera-Safe-Auto-BLU.git](https://github.com/BlackCatLove2222/Kyocera-Safe-Auto-BLU.git)
+cd Kyocera-Safe-Auto-BLU
+chmod +x kyocera_safe_auto_blu.sh
+sudo bash kyocera_safe_auto_blu.sh
+```
+
+### 端末プロファイル選択（メニュー `[1]`〜`[4]`）
+起動時にターゲット端末のプロファイル選択が表示されます。
+
+* **`[1] KYG01 / BALMUDA Phone (Verified - Full Auto)`**
+  動作確認済み機種向けのフルオートモードです。DIAG 化 → `chkcode` バックアップ → フラグ書き込み → Fastboot 自動再起動 → アンロック → 元の `chkcode` 復元まで一括で実行します。
+* **`[2] TORQUE G04 / DuraForce Pro 2 (Experimental - Manual Fastboot)`**
+  ADB からの Bootloader 再起動が無効化されている機種向けです。Fastboot 移行時に手動キー操作（電源オフ＋音量下＋電源）の案内で一時停止します。
+* **`[3] Other Kyocera Snapdragon (Generic Mode)`**
+  その他の京セラ製 Snapdragon 搭載機向けの汎用モードです（パーティションサイズの厳密チェックを緩和し、手動 Fastboot 移行を使用します）。
+* **`[4] Safe Check Only (DIAG PING & Backup ONLY - No Write)`**
+  **安全テスト用モード（書き込みなし）**です。DIAG 通信の確認と `chkcode` のバックアップ取得のみを行い、パーティションを一切書き換えずに終了します。未検証機種で動作確認を行う場合は最初にこちらを実行してください。
+
+### 操作の流れ
+1. プロファイル番号（`1`〜`4`）を入力して Enter を押します。
+2. バックアップとフラグ書き込み完了後、Fastboot 画面へ移行し `fastboot flashing unlock` が送信されます。
+3. **スマホ画面に確認表示が出たら、端末の「音量上ボタン（Volume Up）」を押してアンロックを確定**してください（※ユーザーデータは初期化されます）。
+4. 確定後、PC 側のターミナルで **Enter** を押すと、バックアップ済みの元の `chkcode`（`/root/chkcode_latest.bin`）が自動復元され、端末が再起動します。
+
+---
+
+### Linux 固有のトラブルシューティング
+
+#### A. `DIAG PING failed` や `/dev/ttyUSB*` の通信エラーが出る（`ModemManager` の競合）
+Ubuntu などのデスクトップ環境では、バックグラウンドの `ModemManager` が DIAG シリアルポート（`/dev/ttyUSB*`）を自動で掴んでしまい、通信が妨害されることがあります。
+* **対処法:** 一時的に `ModemManager` を停止してからスクリプトを再実行してください。
+  ```bash
+  sudo systemctl stop ModemManager
+  sudo bash kyocera_safe_auto_blu.sh
+  ```
+  （※作業完了後は `sudo systemctl start ModemManager` または PC 再起動で元に戻ります）
+
+#### B. `fastboot devices` に端末が表示されず待機状態になる
+* **対処法:**
+  1. USB ケーブルを一度抜き差しするか、USB 2.0 ポート（または別のポート）へ繋ぎ直してください。
+  2. アンロック確定後に端末が自動で Android OS 側へ再起動してしまった場合は、端末の電源を切り、**「音量下ボタン ＋ 電源ボタン」長押し**で再度 Fastboot 画面に入ってから Enter を押してください。
